@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const { runGit } = require('./git');
+const { runGit, fetchAll } = require('./git');
 const checks = require('./checks');
 const merge = require('./merge');
 
@@ -90,7 +90,7 @@ function switchBranch(cwd, branch) {
  * state this tool exists to stop on.
  */
 function processSubmodule(cwd, targetBranch, { dryRun = false } = {}) {
-  runGit(['fetch', '--all', '--prune', '--quiet'], { cwd });
+  fetchAll(cwd);
 
   if (checks.isDirty(cwd)) {
     return { ok: false, reason: 'dirty', detail: checks.getDirtyStatus(cwd) };

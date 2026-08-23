@@ -35,6 +35,53 @@ test('formatHuman: a dirty failure surfaces the git-status detail, indented', ()
   assert.match(output, /stopped — see above/);
 });
 
+test('formatHuman: a dirty failure tells you what to do next', () => {
+  const output = log.formatHuman({
+    ok: false,
+    main: { ok: false, reason: 'dirty', detail: ' M sub' },
+    submodules: [],
+  });
+
+  assert.match(output, /→ commit or stash these changes, then re-run git-fresh/);
+});
+
+test('formatHuman: an unpushed failure tells you what to do next', () => {
+  const output = log.formatHuman({
+    ok: false,
+    main: {
+      ok: false, reason: 'unpushed', branch: 'main', detail: ['abc1234 a commit'],
+    },
+    submodules: [],
+  });
+
+  assert.match(output, /abc1234 a commit/);
+  assert.match(output, /→ push these commits \(or configure an upstream\), then re-run git-fresh/);
+});
+
+test('formatHuman: a no-upstream failure suggests the command to set one', () => {
+  const output = log.formatHuman({
+    ok: false,
+    main: { ok: false, reason: 'no-upstream', branch: 'main' },
+    submodules: [],
+  });
+
+  assert.match(output, /has no upstream configured/);
+  assert.match(output, /→ set one, e\.g\. `git push -u origin main`, then re-run git-fresh/);
+});
+
+test('formatHuman: an unsafe-path failure tells you what to do next', () => {
+  const output = log.formatHuman({
+    ok: false,
+    main: {
+      ok: false, reason: 'unsafe-path', detail: ".gitmodules path '../escape' escapes the repo",
+    },
+    submodules: [],
+  });
+
+  assert.match(output, /escapes the repo/);
+  assert.match(output, /→ fix the \.gitmodules entry \(or remove that submodule\), then re-run git-fresh/);
+});
+
 test('formatHuman: a conflict lists each conflicted file', () => {
   const output = log.formatHuman({
     ok: false,

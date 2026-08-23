@@ -58,6 +58,7 @@ a commit that hasn't been pushed yet:
 ```
 ✖ [main] unpushed (main)
   2fbabd8 work in progress
+  → push these commits (or configure an upstream), then re-run git-fresh
 stopped — see above for where and why.
 ```
 

@@ -45,4 +45,16 @@ function runGit(args, { cwd, allowFailure = false, env } = {}) {
   }
 }
 
-module.exports = { runGit, setVerbose };
+/**
+ * Fetches every remote and prunes stale refs, with git's own submodule auto-recursion
+ * (`fetch.recurseSubmodules`, "on-demand" by default) explicitly disabled. Every caller of this
+ * function already does its own explicit, per-submodule fetch immediately afterward, so the
+ * auto-recursion is redundant — and it walks every newly-fetched commit's gitlink, not just the
+ * tip, so a submodule whose upstream branch was ever rebased can make an otherwise-healthy fetch
+ * fail outright over a pin that only an intermediate (non-tip) commit still references.
+ */
+function fetchAll(cwd) {
+  runGit(['fetch', '--all', '--prune', '--quiet', '--recurse-submodules=no'], { cwd });
+}
+
+module.exports = { runGit, setVerbose, fetchAll };

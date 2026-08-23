@@ -7,20 +7,34 @@ function colorize(code, text) {
 const red = (s) => colorize('31', s);
 const green = (s) => colorize('32', s);
 
+/** Appends a one-line "what to do next" hint below the raw evidence, when there is any. */
+function withHint(detail, hint) {
+  return detail ? `${detail}\n→ ${hint}` : `→ ${hint}`;
+}
+
 function reasonDetail(result) {
   switch (result.reason) {
     case 'dirty':
-      return result.detail || '';
+      return withHint(result.detail, 'commit or stash these changes, then re-run git-fresh');
     case 'unpushed':
-      return Array.isArray(result.detail) ? result.detail.join('\n') : '';
+      return withHint(
+        Array.isArray(result.detail) ? result.detail.join('\n') : '',
+        'push these commits (or configure an upstream), then re-run git-fresh',
+      );
     case 'no-upstream':
-      return `branch '${result.branch}' has no upstream configured (push status can't be verified)`;
+      return withHint(
+        `branch '${result.branch}' has no upstream configured (push status can't be verified)`,
+        `set one, e.g. \`git push -u origin ${result.branch}\`, then re-run git-fresh`,
+      );
     case 'branch-switch-failed':
       return result.detail
         ? `could not switch to '${result.branch}':\n${result.detail}`
         : `could not switch to '${result.branch}'`;
     case 'unsafe-path':
-      return result.detail || '';
+      return withHint(
+        result.detail,
+        'fix the .gitmodules entry (or remove that submodule), then re-run git-fresh',
+      );
     case 'conflict':
     case 'would-conflict': {
       const against = result.upstream ? `against ${result.upstream}\n` : '';

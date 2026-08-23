@@ -181,7 +181,7 @@ test('main: --verbose echoes the underlying git commands to stderr', (t) => {
 
   const { stderr } = captureOutput(() => cli.main(['--verbose'], { cwd: fixture.cloneDir }));
 
-  assert.match(stderr, /\+ git fetch/);
+  assert.match(stderr, /\+ git fetch --all --prune --quiet --recurse-submodules=no/);
 });
 
 test('main: an unexpected error (cwd is not a git repo) is reported cleanly, not as a stack trace', (t) => {

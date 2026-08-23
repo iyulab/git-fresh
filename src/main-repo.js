@@ -1,6 +1,6 @@
 'use strict';
 
-const { runGit } = require('./git');
+const { fetchAll } = require('./git');
 const checks = require('./checks');
 const merge = require('./merge');
 
@@ -14,7 +14,7 @@ const merge = require('./merge');
  * treating it as an error.
  */
 function processMainRepo(cwd, { dryRun = false } = {}) {
-  runGit(['fetch', '--all', '--prune', '--quiet'], { cwd });
+  fetchAll(cwd);
 
   if (checks.isDirty(cwd)) {
     return { ok: false, reason: 'dirty', detail: checks.getDirtyStatus(cwd) };
