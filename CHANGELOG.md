@@ -1,5 +1,18 @@
 # @iyulab/git-fresh
 
+## 0.1.3
+
+### Patch Changes
+
+- ad6eb2c: Add a one-line "what to do next" hint to `dirty`, `unpushed`, `no-upstream`, and `unsafe-path` stop
+  output, matching the hint `no-upstream` already had. Previously only the raw evidence (a `git
+  status` excerpt, an unpushed commit list) was shown, with no indication of the next action.
+- ad6eb2c: Fix a crash during `git fetch` when a submodule's upstream branch was ever rebased. Every fetch now
+  passes `--recurse-submodules=no`: git-fresh already fetches and merges each submodule explicitly and
+  does not need git's own on-demand submodule recursion, which walks every newly-fetched commit's
+  submodule pointer (not just the tip) and can fail the whole fetch if an intermediate, no-longer-tip
+  commit still points at a commit the submodule's remote has since made unreachable.
+
 ## 0.1.2
 
 ### Patch Changes
