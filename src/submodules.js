@@ -67,28 +67,18 @@ function switchBranch(cwd, branch) {
 }
 
 /**
- * The upstream a switch onto `targetBranch` would end up tracking, without checking anything out
- * — what the pointer-drift bypass below predicts against when a switch is still pending. Mirrors
- * the `dryRun` preview's own inline resolution further down (which additionally needs the target
- * branch's full safety verdict, not just its upstream, so it keeps its own copy rather than
- * calling this): when `targetBranch` already exists locally, `assessLocalBranchSafety` reads its
- * real upstream directly; otherwise a real switch would create it fresh, tracking
- * `origin/<targetBranch>` by `git switch`/`checkout`'s DWIM convention, which this falls back to.
- * That fallback assumes a single `origin` remote; an unconventional setup would make the
- * prediction inaccurate, but the real (non-dry-run) run is unaffected either way, since it
- * re-resolves the upstream for real after actually switching.
- */
-function predictedTargetUpstream(cwd, targetBranch) {
-  const localTargetSafety = checks.assessLocalBranchSafety(cwd, targetBranch);
-  return localTargetSafety ? localTargetSafety.upstream : `origin/${targetBranch}`;
-}
-
-/**
  * Processes one submodule per SPEC 처리 순서 1–5: fetch, abort on dirty or unsafe push status,
  * switch to its target branch if not already on it (only reachable once safety has already been
  * confirmed), then update.
  *
- * `dryRun` skips the mutating switch/merge and previews instead.
+ * `dryRun` skips the mutating switch/merge and previews instead. When `targetBranch` already
+ * exists locally, `assessLocalBranchSafety` reads its real upstream and push status without
+ * checking it out, so the preview is exact. Only when `targetBranch` doesn't exist locally yet
+ * does it fall back to previewing against `origin/<targetBranch>` — the ref a `git switch`/
+ * `checkout` DWIM checkout would track by convention, since there's no local branch to query.
+ * That fallback assumes a single `origin` remote; an unconventional setup would make the preview
+ * inaccurate, but the real (non-dry-run) run is unaffected either way, since it re-resolves the
+ * upstream for real after actually switching.
  *
  * The first `assessBranchSafety` call below judges the branch this submodule is *currently* on —
  * not `targetBranch` when a switch is needed. A target branch that already exists locally (left
@@ -99,34 +89,23 @@ function predictedTargetUpstream(cwd, targetBranch) {
  * commits would be fast-forwarded straight past, or previewed as if it would be, exactly the
  * state this tool exists to stop on.
  *
- * Like `main-repo.js#processMainRepo`, the dirty gate below only ever bypasses pure submodule-
- * pointer drift (a *nested* submodule's checked-out commit merely differing from what this
- * submodule's own index records) — never a real change — and only when the branch this drift
- * would resolve against is itself safe to update. A fresh clone leaves every submodule detached
- * (`safety.branch === null`), which always calls for a switch; the predicted upstream then has to
- * be `targetBranch`'s (via `predictedTargetUpstream`), not the current (branch-less) one's, since
- * that's the merge the drift would actually be resolved by.
+ * Unlike `main-repo.js#processMainRepo`, this does not bypass pointer-drift-only dirty. A nested
+ * submodule's drift would need the exact same treatment, but it can never actually reach this
+ * function that way through a real run: `checks.isDirty` at any ancestor level reports a
+ * descendant's own dirty submodule too, so `processMainRepo` already stops on the drift first,
+ * before `run.js` ever calls into this recursion. Extending the bypass down to this level isn't a
+ * safe drop-in of the same idea, either — `initSubmodules` resets every submodule to its recorded
+ * pin *before* any per-level safety check runs, so a parent-level bypass would need to account for
+ * that reset discarding a deeper submodule's checkout position that nothing has validated yet.
  */
 function processSubmodule(cwd, targetBranch, { dryRun = false } = {}) {
   fetchAll(cwd);
 
-  const dirtyEntries = checks.classifyDirtyEntries(cwd);
-  const safety = checks.assessBranchSafety(cwd);
-
-  if (dirtyEntries.pointerDrift.length > 0 || dirtyEntries.real.length > 0) {
-    const predictedUpstream = safety.branch !== targetBranch
-      ? predictedTargetUpstream(cwd, targetBranch)
-      : safety.upstream;
-
-    const bypassable = dirtyEntries.real.length === 0
-      && safety.safe
-      && checks.wouldResolveDrift(cwd, predictedUpstream, dirtyEntries.pointerDrift);
-
-    if (!bypassable) {
-      return { ok: false, reason: 'dirty', detail: checks.getDirtyStatus(cwd) };
-    }
+  if (checks.isDirty(cwd)) {
+    return { ok: false, reason: 'dirty', detail: checks.getDirtyStatus(cwd) };
   }
 
+  const safety = checks.assessBranchSafety(cwd);
   if (!safety.safe) {
     return checks.describeUnsafeBranch(cwd, safety);
   }
