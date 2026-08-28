@@ -1,5 +1,6 @@
 'use strict';
 
+const path = require('node:path');
 const { runGit } = require('./git');
 
 /** True if the worktree has staged or unstaged changes to tracked files. */
@@ -11,6 +12,72 @@ function isDirty(cwd) {
 /** Human-readable dirty status, for error reporting. */
 function getDirtyStatus(cwd) {
   return runGit(['status', '--short'], { cwd }).stdout;
+}
+
+/**
+ * This repo's direct submodule paths, read from its own `.gitmodules` — mirrors
+ * `submodules.js#listSubmoduleEntries`'s path extraction (kept separate rather than shared, since
+ * that function also resolves each entry's target branch, which `classifyDirtyEntries` has no use
+ * for).
+ */
+function listSubmodulePaths(cwd) {
+  const result = runGit(
+    ['config', '-f', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$'],
+    { cwd, allowFailure: true },
+  );
+  if (!result.ok || !result.stdout) return [];
+  return result.stdout.split('\n').filter(Boolean).map((line) => {
+    const match = line.match(/^submodule\..+\.path (.+)$/);
+    return match ? match[1] : null;
+  }).filter(Boolean);
+}
+
+/**
+ * Splits `isDirty`'s raw evidence into two fundamentally different states `git status` reports
+ * with the identical `M path` line: **pointer drift** (a submodule's checked-out commit differs
+ * from what this repo's index records, but the submodule's own working tree has no uncommitted
+ * changes of its own — recoverable by updating the pointer, nothing to lose) and **real** changes
+ * (an ordinary file edit, or a submodule that itself has uncommitted content — never safe to wave
+ * through). Only `pointerDrift` entries are ever candidates for `wouldResolveDrift` below; `real`
+ * entries always mean a genuine stop.
+ */
+function classifyDirtyEntries(cwd) {
+  const status = runGit(['status', '--porcelain', '--untracked-files=no'], { cwd }).stdout;
+  if (!status) return { pointerDrift: [], real: [] };
+
+  const submodulePaths = new Set(listSubmodulePaths(cwd));
+  const pointerDrift = [];
+  const real = [];
+
+  for (const line of status.split('\n').filter(Boolean)) {
+    const entryPath = line.slice(3);
+    if (submodulePaths.has(entryPath) && !isDirty(path.join(cwd, entryPath))) {
+      pointerDrift.push(entryPath);
+    } else {
+      real.push(entryPath);
+    }
+  }
+  return { pointerDrift, real };
+}
+
+/**
+ * True if merging `upstream` into `HEAD` at `cwd` would record, for every path in
+ * `pointerDriftPaths`, exactly the commit that submodule already has checked out — i.e.
+ * proceeding would resolve that drift rather than trade it for another. Compares against
+ * `upstream`'s own tree rather than simulating the merge: callers only reach this once
+ * `assessBranchSafety` has already confirmed nothing is unpushed, so a fast-forward's resulting
+ * tree *is* upstream's tree (the case this exists for). A real, non-fast-forward merge could in
+ * principle land on something else — that just means the affected submodule reports pointer drift
+ * again on the next run, not lost work, since callers never bypass an unresolved `real` entry.
+ */
+function wouldResolveDrift(cwd, upstream, pointerDriftPaths) {
+  if (!upstream) return false;
+  return pointerDriftPaths.every((submodulePath) => {
+    const recorded = runGit(['rev-parse', `${upstream}:${submodulePath}`], { cwd, allowFailure: true });
+    if (!recorded.ok || !recorded.stdout) return false;
+    const checkedOut = runGit(['rev-parse', 'HEAD'], { cwd: path.join(cwd, submodulePath), allowFailure: true });
+    return checkedOut.ok && checkedOut.stdout === recorded.stdout;
+  });
 }
 
 /** Current branch name, or null when HEAD is detached. */
@@ -150,6 +217,9 @@ function describeUnsafeBranch(cwd, safety) {
 module.exports = {
   isDirty,
   getDirtyStatus,
+  listSubmodulePaths,
+  classifyDirtyEntries,
+  wouldResolveDrift,
   getCurrentBranch,
   getUpstream,
   getAheadCount,

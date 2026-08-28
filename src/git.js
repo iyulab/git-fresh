@@ -19,6 +19,13 @@ function setVerbose(value) {
  * structured `{ ok: false }` result instead of a thrown error, for the many
  * git queries (e.g. `@{u}` on a branch with no upstream) whose failure is an
  * expected, meaningful outcome rather than an exceptional one.
+ *
+ * Trims only the trailing newline `execFileSync` always leaves, not leading whitespace: some git
+ * output is column-based and starts with a meaningful space (`git status --porcelain`'s first
+ * character is the index-status column, blank when only the worktree differs — e.g. " M path").
+ * A plain `.trim()` here silently ate that column off the first line only (every other line stays
+ * intact, since trimming only ever touches the very start/end of the whole stdout blob), which
+ * broke any caller parsing porcelain output by fixed column offsets.
  */
 function runGit(args, { cwd, allowFailure = false, env } = {}) {
   if (verbose) {
@@ -32,14 +39,14 @@ function runGit(args, { cwd, allowFailure = false, env } = {}) {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     return {
-      ok: true, stdout: stdout.trim(), stderr: '', status: 0,
+      ok: true, stdout: stdout.trimEnd(), stderr: '', status: 0,
     };
   } catch (err) {
     if (!allowFailure) throw err;
     return {
       ok: false,
-      stdout: (err.stdout || '').toString().trim(),
-      stderr: (err.stderr || '').toString().trim(),
+      stdout: (err.stdout || '').toString().trimEnd(),
+      stderr: (err.stderr || '').toString().trimEnd(),
       status: typeof err.status === 'number' ? err.status : null,
     };
   }

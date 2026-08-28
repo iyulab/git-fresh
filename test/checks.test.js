@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const {
-  mkTempDir, initRepo, initBareAndClone, commitFile, git, cleanup,
+  mkTempDir, initRepo, initBareAndClone, initMainWithSubmodule, commitFile, git, cleanup,
 } = require('./fixtures/setup');
 
 const checks = require('../src/checks');
@@ -172,4 +172,101 @@ test('assessLocalBranchSafety: unpushed for a local branch with a commit its ups
   const unpushed = checks.getUnpushedCommits(cloneDir, result.upstream, 'release');
   assert.equal(unpushed.length, 1);
   assert.match(unpushed[0], /unpushed commit on release/);
+});
+
+test('classifyDirtyEntries: clean repo has neither pointer drift nor real changes', (t) => {
+  const base = mkTempDir('git-fresh-classify-clean-');
+  t.after(() => cleanup(base));
+  const repo = initRepo(path.join(base, 'repo'));
+  commitFile(repo, 'a.txt', 'hello\n', 'root commit');
+
+  assert.deepEqual(checks.classifyDirtyEntries(repo), { pointerDrift: [], real: [] });
+});
+
+test('classifyDirtyEntries: a modified tracked file is real, not pointer drift', (t) => {
+  const base = mkTempDir('git-fresh-classify-realfile-');
+  t.after(() => cleanup(base));
+  const repo = initRepo(path.join(base, 'repo'));
+  commitFile(repo, 'a.txt', 'hello\n', 'root commit');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'changed\n');
+
+  const result = checks.classifyDirtyEntries(repo);
+  assert.deepEqual(result.pointerDrift, []);
+  assert.deepEqual(result.real, ['a.txt']);
+});
+
+test('classifyDirtyEntries: a submodule whose checked-out commit differs from the index, but is itself clean, is pointer drift', (t) => {
+  const base = mkTempDir('git-fresh-classify-drift-');
+  t.after(() => cleanup(base));
+  const fixture = initMainWithSubmodule(base);
+
+  commitFile(fixture.subSeedDir, 'new.txt', 'remote advances\n', 'sub remote advances');
+  git(fixture.subSeedDir, ['push', '--quiet', 'origin', 'main']);
+  git(fixture.subDir, ['fetch', '--quiet', 'origin']);
+  git(fixture.subDir, ['checkout', '--quiet', 'origin/main']);
+
+  const result = checks.classifyDirtyEntries(fixture.workspaceDir);
+  assert.deepEqual(result.pointerDrift, ['sub']);
+  assert.deepEqual(result.real, []);
+});
+
+test('classifyDirtyEntries: a submodule with its own uncommitted change is real, not pointer drift', (t) => {
+  const base = mkTempDir('git-fresh-classify-subdirty-');
+  t.after(() => cleanup(base));
+  const fixture = initMainWithSubmodule(base);
+
+  fs.writeFileSync(path.join(fixture.subDir, 'README.md'), 'uncommitted local edit\n');
+
+  const result = checks.classifyDirtyEntries(fixture.workspaceDir);
+  assert.deepEqual(result.pointerDrift, []);
+  assert.deepEqual(result.real, ['sub']);
+});
+
+test("wouldResolveDrift: true when upstream already records the submodule's checked-out commit", (t) => {
+  const base = mkTempDir('git-fresh-wouldresolve-true-');
+  t.after(() => cleanup(base));
+  const fixture = initMainWithSubmodule(base);
+
+  commitFile(fixture.subSeedDir, 'new.txt', 'remote advances\n', 'sub remote advances');
+  git(fixture.subSeedDir, ['push', '--quiet', 'origin', 'main']);
+  const newSubHead = git(fixture.subSeedDir, ['rev-parse', 'HEAD']);
+
+  // Locally advance the submodule ahead of what the workspace's main branch has pinned...
+  git(fixture.subDir, ['fetch', '--quiet', 'origin']);
+  git(fixture.subDir, ['checkout', '--quiet', newSubHead]);
+
+  // ...and have the main repo's own remote already record that same bump (e.g. a teammate ran
+  // `git submodule update --remote && git commit && git push` before this workspace pulled).
+  const mainSub = path.join(fixture.mainSeedDir, 'sub');
+  git(mainSub, ['fetch', '--quiet', 'origin']);
+  git(mainSub, ['checkout', '--quiet', newSubHead]);
+  git(fixture.mainSeedDir, ['add', 'sub']);
+  git(fixture.mainSeedDir, ['commit', '--quiet', '-m', 'bump sub pointer']);
+  git(fixture.mainSeedDir, ['push', '--quiet', 'origin', 'main']);
+  git(fixture.workspaceDir, ['fetch', '--quiet', 'origin']);
+
+  assert.equal(checks.wouldResolveDrift(fixture.workspaceDir, 'origin/main', ['sub']), true);
+});
+
+test('wouldResolveDrift: false when upstream has not recorded the submodule\'s checked-out commit', (t) => {
+  const base = mkTempDir('git-fresh-wouldresolve-false-');
+  t.after(() => cleanup(base));
+  const fixture = initMainWithSubmodule(base);
+
+  commitFile(fixture.subSeedDir, 'new.txt', 'remote advances\n', 'sub remote advances');
+  git(fixture.subSeedDir, ['push', '--quiet', 'origin', 'main']);
+  git(fixture.subDir, ['fetch', '--quiet', 'origin']);
+  git(fixture.subDir, ['checkout', '--quiet', 'origin/main']);
+
+  git(fixture.workspaceDir, ['fetch', '--quiet', 'origin']);
+
+  assert.equal(checks.wouldResolveDrift(fixture.workspaceDir, 'origin/main', ['sub']), false);
+});
+
+test('wouldResolveDrift: false with no upstream (detached HEAD case)', (t) => {
+  const base = mkTempDir('git-fresh-wouldresolve-noupstream-');
+  t.after(() => cleanup(base));
+  const fixture = initMainWithSubmodule(base);
+
+  assert.equal(checks.wouldResolveDrift(fixture.workspaceDir, null, ['sub']), false);
 });

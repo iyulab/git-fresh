@@ -117,6 +117,145 @@ test('scenario E: a different but fully-pushed submodule branch is safe to switc
   assert.equal(checks.isDirty(fixture.workspaceDir), false);
 });
 
+test('scenario G: submodule pointer drift that a pending fast-forward would resolve does not block the main repo', (t) => {
+  const base = mkTempDir('git-fresh-orch-g-');
+  t.after(() => cleanup(base));
+  const fixture = initMainWithSubmodule(base);
+
+  // The submodule's remote advances...
+  commitFile(fixture.subSeedDir, 'new.txt', 'remote advances\n', 'sub remote advances');
+  git(fixture.subSeedDir, ['push', '--quiet', 'origin', 'main']);
+  const newSubHead = git(fixture.subSeedDir, ['rev-parse', 'HEAD']);
+
+  // ...and the main repo's own remote already recorded that bump in a commit this workspace
+  // hasn't pulled yet (e.g. a teammate ran `git submodule update --remote && git commit && git
+  // push` before this workspace's next fetch).
+  const mainSub = path.join(fixture.mainSeedDir, 'sub');
+  git(mainSub, ['fetch', '--quiet', 'origin']);
+  git(mainSub, ['checkout', '--quiet', newSubHead]);
+  git(fixture.mainSeedDir, ['add', 'sub']);
+  git(fixture.mainSeedDir, ['commit', '--quiet', '-m', 'bump sub pointer']);
+  git(fixture.mainSeedDir, ['push', '--quiet', 'origin', 'main']);
+
+  // This workspace independently already has the submodule checked out at that same commit
+  // (e.g. a previous `git submodule update --remote`), but its own main branch hasn't pulled the
+  // pointer-bump commit yet — so the top-level status shows "sub" as dirty purely from pointer
+  // drift, with no real file changes anywhere.
+  git(fixture.subDir, ['fetch', '--quiet', 'origin']);
+  git(fixture.subDir, ['checkout', '--quiet', newSubHead]);
+  assert.deepEqual(checks.classifyDirtyEntries(fixture.workspaceDir), { pointerDrift: ['sub'], real: [] });
+
+  const mainResult = mainRepo.processMainRepo(fixture.workspaceDir);
+
+  assert.equal(mainResult.ok, true);
+  assert.equal(mainResult.strategy, 'fast-forward');
+  assert.equal(checks.isDirty(fixture.workspaceDir), false);
+  assert.equal(git(fixture.subDir, ['rev-parse', 'HEAD']), newSubHead);
+});
+
+test('scenario H: submodule pointer drift that the pending fast-forward would NOT resolve still stops as dirty', (t) => {
+  const base = mkTempDir('git-fresh-orch-h-');
+  t.after(() => cleanup(base));
+  const fixture = initMainWithSubmodule(base);
+
+  // The submodule's remote advances, and this workspace's submodule checkout follows it...
+  commitFile(fixture.subSeedDir, 'new.txt', 'remote advances\n', 'sub remote advances');
+  git(fixture.subSeedDir, ['push', '--quiet', 'origin', 'main']);
+  git(fixture.subDir, ['fetch', '--quiet', 'origin']);
+  git(fixture.subDir, ['checkout', '--quiet', 'origin/main']);
+
+  // ...but nobody has committed that bump into the main repo yet — origin/main still records the
+  // old pinned commit, so proceeding would silently discard evidence of the drift instead of
+  // resolving it.
+  const mainResult = mainRepo.processMainRepo(fixture.workspaceDir);
+
+  assert.equal(mainResult.ok, false);
+  assert.equal(mainResult.reason, 'dirty');
+  assert.match(mainResult.detail, /sub/);
+});
+
+test('processSubmodule: nested pointer drift that a pending fast-forward would resolve does not block a submodule that still needs to switch onto its target branch (the common post-clone case)', (t) => {
+  const base = mkTempDir('git-fresh-orch-i-');
+  t.after(() => cleanup(base));
+  const fixture = initMainWithNestedSubmodule(base);
+
+  // "nested"'s remote advances...
+  commitFile(fixture.nestedSeedDir, 'new.txt', 'nested remote advances\n', 'nested remote advances');
+  git(fixture.nestedSeedDir, ['push', '--quiet', 'origin', 'main']);
+  const newNestedHead = git(fixture.nestedSeedDir, ['rev-parse', 'HEAD']);
+
+  // ...and "sub"'s own remote already recorded that bump in a commit this workspace's "sub"
+  // checkout (still detached at its originally-pinned commit, as a fresh --recurse-submodules
+  // clone leaves it) hasn't pulled yet.
+  const subSeedNested = path.join(fixture.subSeedDir, 'nested');
+  git(subSeedNested, ['fetch', '--quiet', 'origin']);
+  git(subSeedNested, ['checkout', '--quiet', newNestedHead]);
+  git(fixture.subSeedDir, ['add', 'nested']);
+  git(fixture.subSeedDir, ['commit', '--quiet', '-m', 'bump nested pointer']);
+  git(fixture.subSeedDir, ['push', '--quiet', 'origin', 'main']);
+
+  // The workspace's "nested" checkout already has that same commit (e.g. a previous
+  // `git submodule update --remote`), so "sub" shows "nested" as dirty purely from pointer
+  // drift, with no real file changes anywhere in "sub".
+  git(fixture.nestedDir, ['fetch', '--quiet', 'origin']);
+  git(fixture.nestedDir, ['checkout', '--quiet', newNestedHead]);
+  assert.deepEqual(checks.classifyDirtyEntries(fixture.subDir), { pointerDrift: ['nested'], real: [] });
+
+  const subResult = submodules.processSubmodule(fixture.subDir, 'main');
+
+  assert.equal(subResult.ok, true);
+  assert.equal(subResult.strategy, 'fast-forward');
+  assert.equal(checks.isDirty(fixture.subDir), false);
+  assert.equal(git(fixture.nestedDir, ['rev-parse', 'HEAD']), newNestedHead);
+});
+
+test('processSubmodule: nested pointer drift that a pending fast-forward would resolve does not block a submodule already on its target branch', (t) => {
+  const base = mkTempDir('git-fresh-orch-j-');
+  t.after(() => cleanup(base));
+  const fixture = initMainWithNestedSubmodule(base);
+
+  git(fixture.subDir, ['switch', '--quiet', 'main']);
+
+  commitFile(fixture.nestedSeedDir, 'new.txt', 'nested remote advances\n', 'nested remote advances');
+  git(fixture.nestedSeedDir, ['push', '--quiet', 'origin', 'main']);
+  const newNestedHead = git(fixture.nestedSeedDir, ['rev-parse', 'HEAD']);
+
+  const subSeedNested = path.join(fixture.subSeedDir, 'nested');
+  git(subSeedNested, ['fetch', '--quiet', 'origin']);
+  git(subSeedNested, ['checkout', '--quiet', newNestedHead]);
+  git(fixture.subSeedDir, ['add', 'nested']);
+  git(fixture.subSeedDir, ['commit', '--quiet', '-m', 'bump nested pointer']);
+  git(fixture.subSeedDir, ['push', '--quiet', 'origin', 'main']);
+
+  git(fixture.nestedDir, ['fetch', '--quiet', 'origin']);
+  git(fixture.nestedDir, ['checkout', '--quiet', newNestedHead]);
+
+  const subResult = submodules.processSubmodule(fixture.subDir, 'main');
+
+  assert.equal(subResult.ok, true);
+  assert.equal(subResult.strategy, 'fast-forward');
+  assert.equal(checks.isDirty(fixture.subDir), false);
+});
+
+test('processSubmodule: nested pointer drift that the pending fast-forward would NOT resolve still stops as dirty', (t) => {
+  const base = mkTempDir('git-fresh-orch-k-');
+  t.after(() => cleanup(base));
+  const fixture = initMainWithNestedSubmodule(base);
+
+  // "nested"'s remote advances and the workspace's "nested" checkout follows it...
+  commitFile(fixture.nestedSeedDir, 'new.txt', 'nested remote advances\n', 'nested remote advances');
+  git(fixture.nestedSeedDir, ['push', '--quiet', 'origin', 'main']);
+  git(fixture.nestedDir, ['fetch', '--quiet', 'origin']);
+  git(fixture.nestedDir, ['checkout', '--quiet', 'origin/main']);
+
+  // ...but nobody has committed that bump into "sub" yet.
+  const subResult = submodules.processSubmodule(fixture.subDir, 'main');
+
+  assert.equal(subResult.ok, false);
+  assert.equal(subResult.reason, 'dirty');
+  assert.match(subResult.detail, /nested/);
+});
+
 test('run(): onEntry fires for the main repo and each submodule as soon as its result is known, not just once at the end', (t) => {
   const base = mkTempDir('git-fresh-run-onentry-');
   t.after(() => cleanup(base));
